@@ -1,0 +1,68 @@
+name: svelte CI/CD
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '.gitignore'
+      - '.dockerignore'
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-northeast-2
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set Variables
+        run: |
+          echo "ECR_REGISTRY=${{ steps.login-ecr.outputs.registry }}" >> $GITHUB_ENV
+          echo "ECR_REPOSITORY=svelte" >> $GITHUB_ENV
+          echo "IMAGE_TAG=${{ github.run_number }}" >> $GITHUB_ENV
+          echo "GIT_EMAIL=jmw010314@naver.com" >> $GITHUB_ENV
+          echo "GIT_NAME=jmw010314" >> $GITHUB_ENV
+
+      - name: Docker Image Build
+        run: |
+          docker build -t ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }} .
+
+      - name: Docker Image Push
+        run: |
+          docker push ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}
+
+      - name: Checkout Deployment Repository
+        uses: actions/checkout@v4
+        with:
+          repository: jmw010314/web-app
+          ref: main
+          token: ${{ secrets.GH_TOKEN }}
+          path: manifest
+
+      - name: k8s manifest update
+        run: |
+          cd manifest
+          sed -i "s@image: .*svelte:.*@image: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ env.IMAGE_TAG }}@g" svelte-dep.yml
+          cat svelte-dep.yml
+
+      - name: Commit and Push
+        run: |
+          cd manifest
+          git config user.email "${{ env.GIT_EMAIL }}"
+          git config user.name "${{ env.GIT_NAME }}"
+          git add svelte-dep.yml
+          git commit -m "Update svelte image tag to ${{ env.IMAGE_TAG }}" || echo "No changes to commit"
+          git push origin main
